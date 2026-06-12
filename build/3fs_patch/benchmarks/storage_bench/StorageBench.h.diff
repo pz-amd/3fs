@@ -1,0 +1,66 @@
+diff --git a/benchmarks/storage_bench/StorageBench.h b/benchmarks/storage_bench/StorageBench.h
+index b4f4c69..b67586f 100644
+--- a/benchmarks/storage_bench/StorageBench.h
++++ b/benchmarks/storage_bench/StorageBench.h
+@@ -155,6 +155,22 @@ class StorageBench : public test::UnitTestFabric {
+     mgmtdClientConfig_.set_auto_extend_client_session_interval(3_s);
+     mgmtdClientConfig_.set_accept_incomplete_routing_info_during_mgmtd_bootstrapping(false);
+
++    if (!setupConfig_.client_config().empty()) {
++      try {
++        auto table = toml::parse_file(setupConfig_.client_config().string());
++        if (auto *clientTable = table["client"].as_table()) {
++          auto res = netClientConfig_.update(*clientTable, false);
++          if (!res) {
++            XLOGF(WARN, "Cannot apply [client] config from {}: {}", setupConfig_.client_config(), res.error());
++          }
++        } else {
++          XLOGF(WARN, "No [client] section found in {}, net client using defaults", setupConfig_.client_config());
++        }
++      } catch (const toml::parse_error &e) {
++        XLOGF(WARN, "Cannot parse config file {}: {}", setupConfig_.client_config(), e.what());
++      }
++    }
++
+     if (!client_.start()) {
+       XLOGF(ERR, "Failed to start net client for mgmtd client");
+       return false;
+@@ -290,10 +306,25 @@ class StorageBench : public test::UnitTestFabric {
+       return false;
+     }
+
+-    auto configRes = clientConfig_.atomicallyUpdate(setupConfig_.client_config(), false /*isHotUpdate*/);
+-    if (!configRes) {
+-      XLOGF(ERR, "Cannot load client config from {}, error: {}", setupConfig_.client_config(), configRes.error());
+-      return false;
++    {
++      Result<Void> configRes = makeError(StatusCode::kConfigInvalidValue, "not loaded");
++      try {
++        auto table = toml::parse_file(setupConfig_.client_config().string());
++        // If config file uses admin_cli.toml layout, storage client config is under [storage_client].
++        // Otherwise (dedicated storage client config file) it is at the root.
++        const toml::table *src = table["storage_client"].as_table();
++        if (src == nullptr) src = &table;
++        std::ostringstream ss;
++        ss << toml::toml_formatter(*src);
++        const std::string tomlStr = ss.str();
++        configRes = clientConfig_.atomicallyUpdate(std::string_view(tomlStr), false);
++      } catch (const toml::parse_error &e) {
++        configRes = makeError(StatusCode::kConfigParseError, e.what());
++      }
++      if (!configRes) {
++        XLOGF(ERR, "Cannot load client config from {}, error: {}", setupConfig_.client_config(), configRes.error());
++        return false;
++      }
+     }
+
+     totalNumChunks_ = chainIds_.size() * benchOptions_.numCoroutines * benchOptions_.numChunks;
+@@ -774,7 +805,7 @@ class StorageBench : public test::UnitTestFabric {
+     auto mergedDigest = folly::TDigest::merge(readLatencyDigests_);
+     printLatencyDigest(mergedDigest);
+
+-    dumpPerfStats("batch read", mergedDigest, elapsedTime, totalGiB, false /*readIO*/);
++    dumpPerfStats("batch read", mergedDigest, elapsedTime, totalGiB, true /*readIO*/);
+
+     return StatusCode::kOK;
+   }

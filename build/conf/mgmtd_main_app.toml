@@ -1,0 +1,2 @@
+allow_empty_node_id = false
+node_id = ${global.nodes.mgmtd.node_id}

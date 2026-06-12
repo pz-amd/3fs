@@ -1,0 +1,111 @@
+global:
+  images:
+    clickhouse: harbor.tas300.primus-safe.amd.com/sync/open3fs/clickhouse:25.1-jammy
+    foundationdb: harbor.tas300.primus-safe.amd.com/sync/open3fs/foundationdb:7.3.63
+    3fs: harbor.tas300.primus-safe.amd.com/sync/3fs/3fs-distro-mi325x:latest
+    client: harbor.tas300.primus-safe.amd.com/sync/3fs/3fs-mooncake:latest
+  cluster_id: tas325
+  rdma_devices: ['bnxt_re0']
+  nic_list: ['benic8p1'] 
+  nic_prefix: benic
+  nodes:
+    clickhouse:
+      host: smc300x-ccs-aus-a15-01
+      ip: 192.168.1.14
+      port: 19000
+    monitor:
+      host: smc300x-ccs-aus-a15-01
+      ip: 192.168.1.14
+      port: 10000
+    foundationdb:
+      host: smc300x-ccs-aus-a15-01
+      ip: 192.168.1.14 
+    mgmtd:
+      host: smc300x-ccs-aus-a15-01
+      ip: 192.168.1.14 
+      port: 28000
+      node_id: 100
+    meta:
+      host: smc300x-ccs-aus-a15-01
+      ip: 192.168.1.14
+      node_id: 200
+      port: 28001
+    storage:
+      port: 38000
+      mounts: ['/3fs/storage/data0', '/3fs/storage/data1', '/3fs/storage/data2', '/3fs/storage/data3', '/3fs/storage/data4', '/3fs/storage/data5', '/3fs/storage/data6']
+      instances:
+        - host: smc300x-ccs-aus-a15-10
+          ip: 192.168.1.30
+          node_id: 300
+        - host: smc300x-ccs-aus-a15-19
+          ip: 192.168.1.46
+          node_id: 301
+        - host: smc300x-ccs-aus-a15-31
+          ip: 192.168.1.62
+          node_id: 302
+        - host: smc300x-ccs-aus-a15-40
+          ip: 10.235.192.78
+          node_id: 303
+    client:
+      host: smc300x-ccs-aus-a16-01
+      ip: 192.168.1.94
+      mountpoint: /mnt/3fs
+
+
+deployment:
+  - name: clickhouse
+    image: ${global.images.clickhouse}
+    node: ${global.nodes.clickhouse}
+    docker_args: --name=clickhouse --network=host
+    config: 
+      - touch /etc/clickhouse-server/config.xml && sleep 15 #wait for the port change to take effect
+      - docker cp {project_root}/distro/misc/sql/3fs-monitor.sql clickhouse:/root/3fs-monitor.sql 
+      - clickhouse-client --port 19000 -n < /root/3fs-monitor.sql 
+    start: clickhouse-client --port 19000 "CREATE USER '3fs' IDENTIFIED WITH sha256_password BY '3fs'; GRANT ALL ON 3fs.* TO '3fs';"
+  - name: monitor
+    image: ${global.images.monitor}
+    node: ${global.nodes.monitor}
+    docker_args: --name=3fs-monitor --init -dit --device /dev/infiniband/ --network=host 
+    config:
+    start: /opt/3fs/bin/monitor_service_start.sh
+  - name: foundationdb
+    image: ${global.images.foundationdb}
+    node: ${global.nodes.foundationdb}
+    docker_args: --name=foundationdb -dit --network=host
+    config: fdbcli --exec "configure new single ssd"
+    start: 
+  - name: mgmtd
+    image: ${global.images.mgmtd}
+    node: ${global.nodes.mgmtd}
+    docker_args: --name=3fs-mgmtd --init -dit --device /dev/infiniband/ --network=host
+    config: /opt/3fs/bin/3fs_admin.sh "init-cluster --mgmtd /opt/3fs/conf/mgmtd_main.toml 1 1048576 16"
+    start: /opt/3fs/bin/mgmtd_service_start.sh
+  - name: meta
+    image: ${global.images.meta}
+    node: ${global.nodes.meta}
+    docker_args: --name=3fs-meta --init -dit --device /dev/infiniband/ --network=host
+    config: /opt/3fs/bin/3fs_admin.sh "set-config --type META --file /opt/3fs/conf/meta_main.toml"
+    start: /opt/3fs/bin/meta_service_start.sh
+  - name: storage
+    image: ${global.images.storage}
+    node: ${global.nodes.storage}
+    docker_args: --name=3fs-storage --ulimit memlock=-1:-1 --init -dit --device /dev/infiniband --network=host -v /3fs:/3fs
+    config: /opt/3fs/bin/3fs_admin.sh "set-config --type STORAGE --file /opt/3fs/conf/storage_main.toml"
+    start: /opt/3fs/bin/storage_service_start.sh
+  - name: client
+    image: ${global.images.client}
+    node: ${global.nodes.client}
+    docker_args: --name=3fs-client --shm-size=24g --ulimit memlock=-1:-1 --device /dev/infiniband  --device /dev/fuse --network=host --cap-add SYS_ADMIN --security-opt apparmor:unconfined --security-opt seccomp=unconfined
+    config: /opt/3fs/bin/3fs_admin.sh "set-config --type FUSE --file /opt/3fs/conf/hf3fs_fuse_main.toml"
+    start: mkdir -p /mnt/3fs && /opt/3fs/bin/client_service_start.sh
+
+init:
+  - target: meta
+    commands:
+      - export NUM_OF_STORAGE_NODES=4 BEGIN_NODE_ID=300 END_NODE_ID=303 CLUSTER_ID=tas325 NUM_DISKS_PER_NODE=7
+      - /opt/3fs/bin/config_cluster.sh
+
+teardown:
+  - name: storage
+    commands:
+      - sudo rm -rf /3fs/storage/data{0,1,2,3,4,5,6}/*

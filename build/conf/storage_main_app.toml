@@ -1,0 +1,3 @@
+allow_empty_node_id = false
+node_id = ${global.nodes.storage.instances[i].node_id}
+
